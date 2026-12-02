@@ -1,0 +1,63 @@
+name: Umbraco 17 validation
+on:
+  push:
+    branches: [master, main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.ref_name }}
+  cancel-in-progress: true
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+      - name: JavaScript regression tests
+        run: npm test
+      - name: Customer bundle verification regressions
+        run: python3 -m unittest discover -s tests/python -v
+      - name: Backend and preview regression tests
+        run: dotnet test tests/Siteimprove.Umbraco17.Plugin.Tests.csproj -c Release
+      - name: Pack
+        run: dotnet pack Siteimprove.Umbraco17.Plugin.csproj -c Release -o artifacts
+      - name: Verify NuGet installation and published assets
+        run: bash scripts/verify-package.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Siteimprove-Umbraco17-package
+          path: artifacts/*.nupkg
+      - name: Prepare isolated CMS hosts and three browser engines
+        run: bash scripts/prepare-browser-tests.sh
+      - name: Playwright functional tests
+        run: |
+          export E2E_ADMIN_PASSWORD="$(node -e "process.stdout.write('E2e!' + require('node:crypto').randomBytes(24).toString('hex'))")"
+          npm --prefix tests/browser test
+      - name: Create verified customer release bundle
+        env:
+          RELEASE_SOURCE_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: python3 scripts/create-release-bundle.py
+      - name: Upload customer release bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: Siteimprove-Umbraco17-release
+          path: |
+            artifacts/*.customer.zip
+            artifacts/*.customer.zip.sha256
+          if-no-files-found: error
+      - name: Upload browser evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Siteimprove-Playwright-evidence
+          path: |
+            tests/browser/test-results/
+            tests/browser/playwright-report/
+# Publish manually with publish.yaml, using this successful master run's artifacts.
